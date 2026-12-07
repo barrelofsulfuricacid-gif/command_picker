@@ -1,0 +1,1 @@
+"""Command Picker desktop application."""
