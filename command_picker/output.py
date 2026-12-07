@@ -2,14 +2,14 @@ import sqlite3
 
 import paramiko
 from PySide6.QtCore import QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QTextCursor
+from PySide6.QtGui import QTextCursor, QTextOption
 from PySide6.QtWidgets import (QComboBox, QDialog, QFrame, QHBoxLayout, QInputDialog,
                                QLineEdit, QMessageBox, QPlainTextEdit, QPushButton, QVBoxLayout)
 
 from .library import LOCAL
 from .runner import NewHost, Task
 from .style import icon, monospace
-from .widgets import Elided, label
+from .widgets import Elided, glyph, label, rule
 
 
 def ask_secret(parent, title, prompt):
@@ -116,64 +116,85 @@ class Output(QFrame):
         self.library = library
         self.runs = []
         self.render_key = None
+        self.rendered_text = ""
         self.open = False
         layout = QVBoxLayout(self)
         layout.setSpacing(0)
-        layout.setContentsMargins(14, 0, 14, 0)
-        header = QHBoxLayout()
-        header.setSpacing(8)
+        layout.setContentsMargins(0, 0, 0, 0)
+        heading = QFrame()
+        heading.setObjectName("outputHeader")
+        heading.setFixedHeight(38)
+        header = QHBoxLayout(heading)
+        header.setContentsMargins(18, 0, 18, 0)
+        header.setSpacing(12)
         self.toggle = QPushButton("Output")
-        self.toggle.setObjectName("tool")
+        self.toggle.setObjectName("outputToggle")
         self.toggle.setFixedHeight(36)
         self.toggle.setIconSize(QSize(16, 16))
         self.toggle.setCheckable(True)
         self.toggle.setAccessibleName("Expand or collapse output")
         self.toggle.clicked.connect(self.set_open)
         header.addWidget(self.toggle)
+        self.separator = rule(vertical=True)
+        self.separator.setFixedHeight(16)
+        header.addWidget(self.separator)
+        self.run_name = Elided("", "runName")
+        header.addWidget(self.run_name, 1)
         self.history = QComboBox()
+        self.history.setObjectName("runHistory")
         self.history.setAccessibleName("Command run")
         self.history.setMaximumWidth(350)
         self.history.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
         self.history.currentIndexChanged.connect(self.render)
         header.addWidget(self.history)
-        header.addStretch()
+        self.history_space = QFrame()
+        header.addWidget(self.history_space, 1)
         self.status = label("", "runStatus")
         header.addWidget(self.status)
         self.stop_button = QPushButton("Stop")
         self.stop_button.clicked.connect(self.stop_current)
         header.addWidget(self.stop_button)
-        layout.addLayout(header)
+        layout.addWidget(heading)
+        self.source = QFrame()
+        self.source.setObjectName("outputSource")
+        source_line = QHBoxLayout(self.source)
+        source_line.setContentsMargins(20, 6, 18, 3)
+        source_line.setSpacing(8)
+        source_line.addWidget(glyph("terminal", 15, "#62758a"))
         self.invocation = Elided("", "invocation")
         self.invocation.setFont(monospace())
-        self.invocation.setMinimumHeight(28)
-        layout.addWidget(self.invocation)
+        source_line.addWidget(self.invocation, 1)
+        layout.addWidget(self.source)
         self.console = QPlainTextEdit()
         self.console.setObjectName("console")
         self.console.setReadOnly(True)
-        self.console.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
+        self.console.setWordWrapMode(QTextOption.WrapMode.WrapAtWordBoundaryOrAnywhere)
+        self.set_wrap(library.pref("wrapOutput", "0") == "1")
         self.console.setFont(monospace())
         self.console.setPlaceholderText("Run a command to see its output.")
         layout.addWidget(self.console, 1)
         self.history.hide()
+        self.run_name.hide()
+        self.separator.hide()
         self.stop_button.hide()
         self.set_open(False)
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.poll)
         self.timer.start(120)
 
+    def set_wrap(self, enabled):
+        mode = QPlainTextEdit.LineWrapMode
+        self.console.setLineWrapMode(mode.WidgetWidth if enabled else mode.NoWrap)
+        self.console.horizontalScrollBar().setValue(0)
+
     def set_open(self, opened):
         self.open = opened
         self.toggle.setChecked(opened)
-        self.setProperty("expanded", opened)
-        for widget in [self, self.toggle, self.status, self.history]:
-            widget.style().unpolish(widget)
-            widget.style().polish(widget)
-        self.toggle.setIcon(icon("down" if opened else "right", "#d9e6f2" if opened else "#192d41"))
-        self.invocation.setVisible(opened and bool(self.runs))
+        self.toggle.setIcon(icon("down" if opened else "right"))
+        self.source.setVisible(opened and bool(self.runs))
         self.console.setVisible(opened)
         self.setMinimumHeight(110 if opened else 38)
         self.setMaximumHeight(16777215 if opened else 38)
-        self.layout().setContentsMargins(14, 0, 14, 9 if opened else 0)
         self.expandedChanged.emit(opened)
         self.render()
 
@@ -185,7 +206,6 @@ class Output(QFrame):
         self.runs.append(attempt)
         self.history.addItem(f'{command["name"]} · {machine["name"]}')
         self.history.setCurrentIndex(len(self.runs) - 1)
-        self.history.show()
         if not self.open:
             self.set_open(True)
         self.render()
@@ -216,27 +236,49 @@ class Output(QFrame):
             return
         run = self.runs[index]
         task = run.task
-        self.invocation.setVisible(self.open)
-        invocation = {"PowerShell": "PS> ", "cmd": "> "}.get(task.command["shell"], "$ ") + task.command["script"]
+        multiple = len(self.runs) > 1
+        self.history.setVisible(multiple)
+        self.history_space.setVisible(multiple)
+        self.run_name.setVisible(not multiple)
+        self.separator.show()
+        name = self.history.currentText()
+        if self.run_name.full_text != name:
+            self.run_name.full_text = name
+            self.run_name.setToolTip(name)
+            self.run_name.update_text()
+        self.source.setVisible(self.open)
+        invocation = task.command["script"]
         if invocation != self.invocation.toolTip():
             self.invocation.full_text = " ".join(invocation.splitlines())
             self.invocation.setToolTip(invocation)
             self.invocation.update_text()
         self.status.setText(task.status)
+        self.console.setPlaceholderText("No output." if run.complete else "Waiting for output…")
         self.stop_button.setVisible(not run.complete)
         self.stop_button.setText("Stop" if task.machine["id"] == LOCAL else "Disconnect")
         self.stop_button.setEnabled(not task.stop.is_set())
         key = (task, task.revision)
         if self.open and key != self.render_key:
+            same_run = self.render_key is not None and self.render_key[0] is task
+            self.update_text(task.output(), same_run)
             self.render_key = key
-            bar = self.console.verticalScrollBar()
-            old_position = bar.value()
-            follow = old_position == bar.maximum()
-            self.console.setPlainText(task.output())
-            if follow:
-                self.console.moveCursor(QTextCursor.MoveOperation.End)
-            else:
-                bar.setValue(old_position)
+
+    def update_text(self, text, same_run):
+        horizontal = self.console.horizontalScrollBar()
+        vertical = self.console.verticalScrollBar()
+        x = horizontal.value() if same_run else 0
+        y = vertical.value()
+        follow = not same_run or y == vertical.maximum()
+        if same_run and text.startswith(self.rendered_text):
+            # A document cursor can append without pulling the viewport to a long line's end.
+            writer = QTextCursor(self.console.document())
+            writer.movePosition(QTextCursor.MoveOperation.End)
+            writer.insertText(text[len(self.rendered_text):])
+        else:
+            self.console.setPlainText(text)
+        self.rendered_text = text
+        vertical.setValue(vertical.maximum() if follow else y)
+        horizontal.setValue(x)
 
     def stop_current(self):
         index = self.history.currentIndex()

@@ -12,11 +12,12 @@ from pathlib import Path
 
 import paramiko
 
-from .library import LOCAL, compatible
+from .library import AUTOMATIC, LOCAL, SHELLS, compatible
 
 
 def powershell(script):
-    preamble = "$ErrorActionPreference='Stop'\n[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false)\n"
+    preamble = ("$ErrorActionPreference='Stop'\n$ProgressPreference='SilentlyContinue'\n"
+                "[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false)\n")
     payload = (preamble + script + '\nif (!$?) { exit 1 }; exit $LASTEXITCODE').encode("utf-16le")
     return ["powershell.exe", "-NoLogo", "-NoProfile", "-NonInteractive", "-OutputFormat", "Text", "-EncodedCommand",
             base64.b64encode(payload).decode("ascii")]
@@ -60,6 +61,9 @@ class Task:
 
     def __init__(self, machine, command=None):
         self.machine, self.command = machine.copy(), command.copy() if command else None
+        self.shell = self.command["shell"] if self.command else None
+        if self.shell == AUTOMATIC:
+            self.shell = SHELLS[machine["os"]][0]
         self.stop = threading.Event()
         self.done = threading.Event()
         self.started = False
@@ -115,7 +119,7 @@ class Task:
 
     def _local(self):
         win = os.name == "nt"
-        with subprocess.Popen(argv(self.command), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+        with subprocess.Popen(argv(dict(self.command, shell=self.shell)), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                               stderr=subprocess.STDOUT, cwd=self.command["cwd"] or Path.home(),
                               start_new_session=not win, creationflags=subprocess.CREATE_NO_WINDOW if win else 0) as proc:
             self.started, self.status = True, "Running…"
@@ -162,7 +166,7 @@ class Task:
             with client.get_transport().open_session(timeout=10) as channel:
                 channel.settimeout(10)
                 channel.set_combine_stderr(True)
-                channel.exec_command(argv(self.command, remote=True))
+                channel.exec_command(argv(dict(self.command, shell=self.shell), remote=True))
                 channel.shutdown_write()
                 self.started, self.status = True, "Running…"
                 decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")

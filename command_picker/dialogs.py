@@ -1,10 +1,10 @@
 import getpass
 from pathlib import Path
 
-from PySide6.QtWidgets import (QComboBox, QDialog, QFileDialog, QFormLayout, QHBoxLayout, QLabel,
+from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QFileDialog, QFormLayout, QHBoxLayout, QLabel,
                                QLineEdit, QPlainTextEdit, QPushButton, QSpinBox, QVBoxLayout, QWidget)
 
-from .library import SHELLS, SYSTEMS, UNIX
+from .library import ALL_SYSTEMS, SHELLS, SYSTEMS, UNIX, current_system
 from .style import monospace
 
 
@@ -57,10 +57,18 @@ class Form(QDialog):
         widget.setFocus()
 
 
+class SettingsDialog(Form):
+    def __init__(self, parent, wrap):
+        super().__init__(parent, "Settings", "Save")
+        self.wrap = QCheckBox("Wrap long output lines")
+        self.wrap.setChecked(wrap)
+        self.form.addRow("Output", self.wrap)
+        self.adjustSize()
+
+
 class CommandDialog(Form):
-    def __init__(self, parent, machine, categories, command=None, initial_category=None):
+    def __init__(self, parent, categories, command=None, initial_category=None):
         super().__init__(parent, "Edit command" if command else "New command", "Save command")
-        self.machine = machine
         c = command or {}
         self.name = QLineEdit(c.get("name", ""))
         self.category = combo([g["name"] for g in categories])
@@ -70,14 +78,10 @@ class CommandDialog(Form):
         self.category.setCurrentText(next((g["name"] for g in categories
                                            if g["id"] == c.get("category", initial_category)),
                                           self.category.currentText()))
-        self.scope = QComboBox()
-        self.scope.addItem(f'This machine ({machine["name"]})', machine["id"])
-        self.scope.addItem(f'All {machine["os"]} machines', machine["os"])
-        if machine["os"] != "Windows":
-            self.scope.addItem("All Linux and macOS machines", UNIX)
-        if command and c["machine"] is None:
-            self.scope.setCurrentIndex(self.scope.findData(c["system"]))
-        self.shell = combo(SHELLS[machine["os"]], c.get("shell"))
+        self.system = combo((*SYSTEMS, UNIX, ALL_SYSTEMS), c.get("system", current_system()))
+        self.shell = combo(SHELLS[self.system.currentText()], c.get("shell"))
+        self.system.currentTextChanged.connect(self.refresh_shells)
+        self.shell.setToolTip("Automatic uses PowerShell on Windows and sh on Linux and macOS.")
         self.script = QPlainTextEdit()
         self.script.setPlainText(c.get("script", ""))
         self.script.setFont(monospace())
@@ -87,11 +91,18 @@ class CommandDialog(Form):
         self.cwd.setPlaceholderText("Home directory")
         self.form.addRow("&Name", self.name)
         self.form.addRow("&Category", self.category)
-        self.form.addRow("&Available on", self.scope)
+        self.form.addRow("Operating &systems", self.system)
         self.form.addRow("&Shell", self.shell)
         self.form.addRow("C&ommand", self.script)
         self.form.addRow("Working &directory", self.cwd)
         self.name.setFocus()
+
+    def refresh_shells(self, system):
+        previous = self.shell.currentText()
+        self.shell.clear()
+        self.shell.addItems(SHELLS[system])
+        if previous in SHELLS[system]:
+            self.shell.setCurrentText(previous)
 
     def accept(self):
         for value, widget, message in [(self.name.text(), self.name, "Enter a command name."),
@@ -102,10 +113,7 @@ class CommandDialog(Form):
         super().accept()
 
     def values(self):
-        scope = self.scope.currentData()
-        local = isinstance(scope, int)
-        return dict(name=self.name.text().strip(), machine=scope if local else None,
-                    system=self.machine["os"] if local else scope, script=self.script.toPlainText(),
+        return dict(name=self.name.text().strip(), system=self.system.currentText(), script=self.script.toPlainText(),
                     shell=self.shell.currentText(), cwd=self.cwd.text().strip())
 
 

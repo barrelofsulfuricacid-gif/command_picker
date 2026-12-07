@@ -5,8 +5,8 @@ from PySide6.QtCore import QByteArray, QSize, Qt, QTimer
 from PySide6.QtWidgets import (QDialog, QFrame, QHBoxLayout, QInputDialog, QMainWindow, QMenu,
                                QMessageBox, QPushButton, QScrollArea, QSplitter, QVBoxLayout, QWidget)
 
-from .dialogs import CommandDialog, ConnectionDialog
-from .library import LOCAL, SORTS
+from .dialogs import CommandDialog, ConnectionDialog, SettingsDialog
+from .library import LOCAL, SORTS, compatible
 from .output import Output, test_connection
 from .style import icon
 from .widgets import (CategoryButton, CommandButton, Elided, MachineButton, clear, glyph,
@@ -56,6 +56,10 @@ class Window(QMainWindow):
         root.setObjectName("main")
         self.setCentralWidget(root)
         page = box(root)
+        notice = self.statusBar()
+        notice.setSizeGripEnabled(False)
+        notice.hide()
+        notice.messageChanged.connect(lambda message: notice.setVisible(bool(message)))
         brand = QFrame()
         brand.setObjectName("brand")
         brand.setFixedHeight(41)
@@ -63,6 +67,7 @@ class Window(QMainWindow):
         brand_line.addWidget(glyph("terminal", 28))
         brand_line.addWidget(label("Command Picker", "brandName"))
         brand_line.addStretch()
+        brand_line.addWidget(tool("Settings", self.settings))
         page.addWidget(brand)
         body = QHBoxLayout()
         body.setContentsMargins(0, 0, 0, 0)
@@ -231,16 +236,26 @@ class Window(QMainWindow):
         self.lib.set_pref("sort", sort)
         self.render_rows()
 
+    def settings(self):
+        dlg = SettingsDialog(self, self.lib.pref("wrapOutput", "0") == "1")
+        if dlg.exec() == QDialog.DialogCode.Accepted:
+            wrap = dlg.wrap.isChecked()
+            self.lib.set_pref("wrapOutput", int(wrap))
+            self.output.set_wrap(wrap)
+
     def command(self, command=None, initial=None):
-        dlg = CommandDialog(self, self.machine, self.lib.categories(), command, initial)
+        dlg = CommandDialog(self, self.lib.categories(), command, initial)
         if dlg.exec() != QDialog.DialogCode.Accepted:
             return
         name = dlg.category.currentText().strip()
         category = next((x["id"] for x in self.lib.categories() if x["name"].casefold() == name.casefold()), None)
         try:
             category = category or self.lib.category(name)
-            self.lib.save_command(dict(dlg.values(), category=category), command["id"] if command else None)
+            values = dict(dlg.values(), category=category)
+            self.lib.save_command(values, command["id"] if command else None)
             self.folded.discard((self.selected, category))
+            if not compatible(values, self.machine):
+                self.statusBar().showMessage(f'Saved “{values["name"]}” for {values["system"]} machines.', 5500)
         except (ValueError, sqlite3.Error) as error:
             QMessageBox.warning(self, "Save command", str(error))
         self.render_rows()
@@ -301,8 +316,6 @@ class Window(QMainWindow):
 
     def remove(self, table, item, kind):
         detail = f'Remove the {kind} “{item["name"]}”?'
-        if table == "machines":
-            detail += "\n\nThis also removes commands saved only on this machine."
         if QMessageBox.question(self, "Remove " + kind, detail, QMessageBox.StandardButton.Yes |
                                 QMessageBox.StandardButton.No, QMessageBox.StandardButton.No) == QMessageBox.StandardButton.Yes:
             try:

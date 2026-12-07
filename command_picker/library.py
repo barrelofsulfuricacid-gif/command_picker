@@ -7,8 +7,10 @@ from pathlib import Path
 
 SYSTEMS = ("Windows", "Linux", "macOS")
 UNIX = "Linux and macOS"
+ALL_SYSTEMS = "All operating systems"
+AUTOMATIC = "Automatic"
 SHELLS = {"Windows": ("PowerShell", "cmd"), "Linux": ("sh", "bash", "zsh"),
-          "macOS": ("sh", "bash", "zsh"), UNIX: ("sh", "bash", "zsh")}
+          "macOS": ("sh", "bash", "zsh"), UNIX: ("sh", "bash", "zsh"), ALL_SYSTEMS: (AUTOMATIC,)}
 SORTS = ("Recent", "Name", "Most used")
 LOCAL = 1
 
@@ -18,8 +20,9 @@ def current_system():
 
 
 def compatible(command, machine):
-    return (command["machine"] in (None, machine["id"])
-            and command["shell"] in SHELLS[machine["os"]]
+    if command["system"] == ALL_SYSTEMS:
+        return command["shell"] == AUTOMATIC and machine["os"] in SYSTEMS
+    return (command["shell"] in SHELLS[machine["os"]]
             and (command["system"] == machine["os"]
                  or command["system"] == UNIX and machine["os"] in ("Linux", "macOS")))
 
@@ -41,8 +44,7 @@ class Library:
             CREATE TABLE IF NOT EXISTS commands (
                 id INTEGER PRIMARY KEY, name TEXT NOT NULL, script TEXT NOT NULL,
                 category INTEGER NOT NULL REFERENCES categories, shell TEXT NOT NULL,
-                system TEXT NOT NULL, machine INTEGER REFERENCES machines ON DELETE CASCADE,
-                cwd TEXT NOT NULL DEFAULT '');
+                system TEXT NOT NULL, cwd TEXT NOT NULL DEFAULT '');
             CREATE TABLE IF NOT EXISTS usage (
                 machine INTEGER REFERENCES machines ON DELETE CASCADE,
                 command INTEGER REFERENCES commands ON DELETE CASCADE,
@@ -56,6 +58,10 @@ class Library:
         with self.db:
             inserted = self.db.execute("INSERT OR IGNORE INTO machines(id,name,os) VALUES(1,?,?)",
                                        ("This PC", current_system())).rowcount
+            # The 1.0 library owned commands through a cascading machine foreign key.
+            # Dropping only that column preserves command IDs and their per-machine usage.
+            if any(col["name"] == "machine" for col in self.db.execute("PRAGMA table_info(commands)")):
+                self.db.execute("ALTER TABLE commands DROP COLUMN machine")
             if inserted:
                 self.seed()
             self.db.execute("UPDATE machines SET os=? WHERE id=1", (current_system(),))
@@ -124,7 +130,7 @@ class Library:
             raise ValueError("Enter a name and a command.")
         if values["shell"] not in SHELLS.get(values["system"], ()):
             raise ValueError("Choose a compatible shell.")
-        return self._save("commands", ("name", "script", "category", "shell", "system", "machine", "cwd"),
+        return self._save("commands", ("name", "script", "category", "shell", "system", "cwd"),
                           values, identifier)
 
     def _save(self, table, fields, values, identifier):

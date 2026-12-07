@@ -58,7 +58,7 @@ class SSHTests(unittest.TestCase):
             thread.start()
             machine = dict(id=2, os="Linux", host="127.0.0.1", port=listener.getsockname()[1],
                            auth="Password", username="tester", keyfile="")
-            command = dict(machine=2, system="Linux", shell="sh", script="printf sample", cwd="")
+            command = dict(system="Linux", shell="sh", script="printf sample", cwd="")
             task = Task(machine, command)
             task.start(password="fixture")
             self.assertTrue(task.done.wait(10))
